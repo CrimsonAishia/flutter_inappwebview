@@ -25,7 +25,9 @@ dependencies:
   flutter_inappwebview_ios: ^1.1.2
   flutter_inappwebview_macos: ^1.1.2
   flutter_inappwebview_web: ^1.1.2
-  flutter_inappwebview_windows: ^0.6.0
+  # flutter_inappwebview_windows removed: this fork disables the Windows platform
+  # because the project uses webview_windows on desktop and does not need the
+  # extra WebView2 initialization shipped by flutter_inappwebview_windows.
 
 dev_dependencies:
   flutter_test:
@@ -52,8 +54,7 @@ flutter:
         default_package: flutter_inappwebview_macos
       web:
         default_package: flutter_inappwebview_web
-      windows:
-        default_package: flutter_inappwebview_windows
+      # windows entry removed in this fork on purpose; see comment in dependencies.
 
   assets:
     - packages/flutter_inappwebview/assets/t_rex_runner/t-rex.html
