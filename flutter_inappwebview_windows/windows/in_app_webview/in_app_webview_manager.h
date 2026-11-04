@@ -45,6 +45,9 @@ namespace flutter_inappwebview_plugin
     InAppWebViewManager(const FlutterInappwebviewWindowsPlugin* plugin);
     ~InAppWebViewManager();
 
+    static HINSTANCE GetCurrentModuleInstance();
+    static bool EnsureWindowClassRegistered();
+
     void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& method_call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
@@ -54,10 +57,10 @@ namespace flutter_inappwebview_plugin
   private:
     inline static std::shared_ptr<rx::RoHelper> rohelper_ = nullptr;
     inline static winrt::com_ptr<ABI::Windows::System::IDispatcherQueueController>
-      dispatcher_queue_controller_;
+      dispatcher_queue_controller_ = nullptr;
     inline static std::unique_ptr<GraphicsContext> graphics_context_ = nullptr;
-    inline static winrt::com_ptr<ABI::Windows::UI::Composition::ICompositor> compositor_;
-    WNDCLASS windowClass_ = {};
+    inline static winrt::com_ptr<ABI::Windows::UI::Composition::ICompositor> compositor_ = nullptr;
+
     inline static bool valid_ = false;
   };
 }

@@ -83,7 +83,7 @@ namespace flutter_inappwebview_plugin
     InAppWebView::createInAppWebViewEnv(hwnd, false, webViewEnvironment, initialSettings,
       [=](wil::com_ptr<ICoreWebView2Environment> webViewEnv,
         wil::com_ptr<ICoreWebView2Controller> webViewController,
-        wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)
+        wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController, HRESULT hr)
       {
         if (plugin && webViewEnv && webViewController) {
           std::optional<std::vector<std::shared_ptr<UserScript>>> initialUserScripts = initialUserScriptList.has_value() ?

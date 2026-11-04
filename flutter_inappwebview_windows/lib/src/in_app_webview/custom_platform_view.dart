@@ -5,7 +5,6 @@ import 'dart:ui';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/widgets.dart';
-import '../platform_util.dart';
 import '_static_channel.dart';
 
 const Map<String, SystemMouseCursor> _cursors = {
@@ -56,15 +55,7 @@ enum PointerButton { none, primary, secondary, tertiary }
 
 /// Pointer Event kind
 // Order must match InAppWebViewPointerEventKind (see in_app_webview.h)
-enum InAppWebViewPointerEventKind {
-  activate,
-  down,
-  enter,
-  leave,
-  up,
-  update,
-  cancel,
-}
+enum InAppWebViewPointerEventKind { activate, down, enter, leave, up, update }
 
 /// Attempts to translate a button constant such as [kPrimaryMouseButton]
 /// to a [PointerButton]
@@ -84,17 +75,24 @@ PointerButton _getButton(int value) {
 const MethodChannel _pluginChannel = IN_APP_WEBVIEW_STATIC_CHANNEL;
 
 class CustomFlutterViewControllerValue {
-  const CustomFlutterViewControllerValue({required this.isInitialized});
+  const CustomFlutterViewControllerValue({
+    required this.isInitialized,
+  });
 
   final bool isInitialized;
 
-  CustomFlutterViewControllerValue copyWith({bool? isInitialized}) {
+  CustomFlutterViewControllerValue copyWith({
+    bool? isInitialized,
+  }) {
     return CustomFlutterViewControllerValue(
       isInitialized: isInitialized ?? this.isInitialized,
     );
   }
 
-  CustomFlutterViewControllerValue.uninitialized() : this(isInitialized: false);
+  CustomFlutterViewControllerValue.uninitialized()
+      : this(
+          isInitialized: false,
+        );
 }
 
 /// Controls a WebView and provides streams for various change events.
@@ -117,56 +115,87 @@ class CustomPlatformViewController
   Stream<SystemMouseCursor> get _cursor => _cursorStreamController.stream;
 
   CustomPlatformViewController()
-    : super(CustomFlutterViewControllerValue.uninitialized());
+      : super(CustomFlutterViewControllerValue.uninitialized());
+
+  static final StreamController<Object> _creationErrorStreamController =
+      StreamController<Object>.broadcast();
+  static Stream<Object> get onCreationError =>
+      _creationErrorStreamController.stream;
 
   /// Initializes the underlying platform view.
-  Future<void> initialize({
-    Function(int id)? onPlatformViewCreated,
-    dynamic arguments,
-  }) async {
+  Future<void> initialize(
+      {Function(int id)? onPlatformViewCreated,
+      Function(Object error)? onPlatformViewError,
+      dynamic arguments}) async {
     if (_isDisposed) {
       return;
     }
-    _textureId = (await _pluginChannel.invokeMethod<int>(
-      'createInAppWebView',
-      arguments,
-    ))!;
-
-    _methodChannel = MethodChannel(
-      'com.pichillilorenzo/custom_platform_view_$_textureId',
-    );
-    _eventChannel = EventChannel(
-      'com.pichillilorenzo/custom_platform_view_${_textureId}_events',
-    );
-    _eventStreamSubscription = _eventChannel.receiveBroadcastStream().listen((
-      event,
-    ) {
-      final map = event as Map<dynamic, dynamic>;
-      switch (map['type']) {
-        case 'cursorChanged':
-          _cursorStreamController.add(_getCursorByName(map['value']));
-          break;
+    try {
+      final res = await _pluginChannel.invokeMethod<int>(
+          'createInAppWebView', arguments);
+      if (_isDisposed) return;
+      if (res == null) {
+        throw PlatformException(
+          code: 'CREATE_NULL_TEXTURE',
+          message: 'createInAppWebView returned null texture id',
+        );
       }
-    });
+      _textureId = res;
 
-    _methodChannel.setMethodCallHandler((call) {
-      throw MissingPluginException('Unknown method ${call.method}');
-    });
+      _methodChannel =
+          MethodChannel('com.pichillilorenzo/custom_platform_view_$_textureId');
+      _eventChannel = EventChannel(
+          'com.pichillilorenzo/custom_platform_view_${_textureId}_events');
+      _eventStreamSubscription =
+          _eventChannel.receiveBroadcastStream().listen((event) {
+        final map = event as Map<dynamic, dynamic>;
+        switch (map['type']) {
+          case 'cursorChanged':
+            _cursorStreamController.add(_getCursorByName(map['value']));
+            break;
+        }
+      });
 
-    value = value.copyWith(isInitialized: true);
+      _methodChannel.setMethodCallHandler((call) {
+        throw MissingPluginException('Unknown method ${call.method}');
+      });
 
-    _creatingCompleter.complete();
+      value = value.copyWith(isInitialized: true);
 
-    onPlatformViewCreated?.call(_textureId);
+      _creatingCompleter.complete();
+
+      onPlatformViewCreated?.call(_textureId);
+    } catch (e, st) {
+      if (!_creatingCompleter.isCompleted) {
+        _creatingCompleter.completeError(e, st);
+        _creatingCompleter.future.catchError((_) {});
+      }
+      _creationErrorStreamController.add(e);
+      onPlatformViewError?.call(e);
+      rethrow;
+    }
   }
 
   @override
   Future<void> dispose() async {
-    await _creatingCompleter.future;
+    try {
+      await _creatingCompleter.future;
+    } catch (_) {
+      // 容忍创建失败，保证后续清理资源一定能执行
+    }
     if (!_isDisposed) {
       _isDisposed = true;
-      await _eventStreamSubscription?.cancel();
-      await _pluginChannel.invokeMethod('dispose', {"id": _textureId});
+      try {
+        await _eventStreamSubscription?.cancel();
+      } catch (_) {}
+      if (value.isInitialized && _textureId != 0) {
+        try {
+          await _pluginChannel.invokeMethod('dispose', {"id": _textureId});
+        } catch (_) {}
+      }
+      try {
+        await _cursorStreamController.close();
+      } catch (_) {}
     }
     super.dispose();
   }
@@ -181,25 +210,14 @@ class CustomPlatformViewController
   }
 
   /// Sends a Pointer (Touch) update
-  Future<void> _setPointerUpdate(
-    InAppWebViewPointerEventKind kind,
-    int pointer,
-    Offset position,
-    double size,
-    double pressure,
-  ) async {
+  Future<void> _setPointerUpdate(InAppWebViewPointerEventKind kind, int pointer,
+      Offset position, double size, double pressure) async {
     if (_isDisposed) {
       return;
     }
     assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setPointerUpdate', [
-      pointer,
-      kind.index,
-      position.dx,
-      position.dy,
-      size,
-      pressure,
-    ]);
+    return _methodChannel.invokeMethod('setPointerUpdate',
+        [pointer, kind.index, position.dx, position.dy, size, pressure]);
   }
 
   /// Moves the virtual cursor to [position].
@@ -208,25 +226,18 @@ class CustomPlatformViewController
       return;
     }
     assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setCursorPos', [
-      position.dx,
-      position.dy,
-    ]);
+    return _methodChannel
+        .invokeMethod('setCursorPos', [position.dx, position.dy]);
   }
 
   /// Indicates whether the specified [button] is currently down.
-  Future<void> _setPointerButtonState(
-    InAppWebViewPointerEventKind kind,
-    PointerButton button,
-  ) async {
+  Future<void> _setPointerButtonState(PointerButton button, bool isDown) async {
     if (_isDisposed) {
       return;
     }
     assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setPointerButton', <String, dynamic>{
-      'kind': kind.index,
-      'button': button.index,
-    });
+    return _methodChannel.invokeMethod('setPointerButton',
+        <String, dynamic>{'button': button.index, 'isDown': isDown});
   }
 
   /// Sets the horizontal and vertical scroll delta.
@@ -244,11 +255,8 @@ class CustomPlatformViewController
       return;
     }
     assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setSize', [
-      size.width,
-      size.height,
-      scaleFactor,
-    ]);
+    return _methodChannel
+        .invokeMethod('setSize', [size.width, size.height, scaleFactor]);
   }
 
   /// Sets the surface size to the provided [size].
@@ -257,12 +265,14 @@ class CustomPlatformViewController
       return;
     }
     assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setPosition', [
-      position.dx,
-      position.dy,
-      scaleFactor,
-    ]);
+    return _methodChannel
+        .invokeMethod('setPosition', [position.dx, position.dy, scaleFactor]);
   }
+}
+
+class CustomPlatformViewCreationErrorNotification extends Notification {
+  final Object error;
+  CustomPlatformViewCreationErrorNotification(this.error);
 }
 
 class CustomPlatformView extends StatefulWidget {
@@ -281,20 +291,20 @@ class CustomPlatformView extends StatefulWidget {
   final dynamic creationParams;
 
   final Function(int id)? onPlatformViewCreated;
+  final Function(Object error)? onPlatformViewError;
 
-  const CustomPlatformView({
-    this.creationParams,
-    this.onPlatformViewCreated,
-    this.scaleFactor,
-    this.filterQuality = FilterQuality.none,
-  });
+  const CustomPlatformView(
+      {this.creationParams,
+      this.onPlatformViewCreated,
+      this.onPlatformViewError,
+      this.scaleFactor,
+      this.filterQuality = FilterQuality.none});
 
   @override
   _CustomPlatformViewState createState() => _CustomPlatformViewState();
 }
 
-class _CustomPlatformViewState extends State<CustomPlatformView>
-    with PlatformUtilListener {
+class _CustomPlatformViewState extends State<CustomPlatformView> {
   final GlobalKey _key = GlobalKey();
   final _downButtons = <int, PointerButton>{};
 
@@ -306,36 +316,27 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
   final _focusNode = FocusNode();
 
   StreamSubscription? _cursorSubscription;
-
-  late final AppLifecycleListener _listener;
-
-  PlatformUtil _platformUtil = PlatformUtil.instance();
+  Object? _creationError;
 
   @override
   void initState() {
     super.initState();
 
-    _platformUtil.addListener(this);
-
     _controller.initialize(
-      onPlatformViewCreated: (id) {
-        widget.onPlatformViewCreated?.call(id);
-        setState(() {});
-      },
-      arguments: widget.creationParams,
-    );
-
-    _listener = AppLifecycleListener(
-      onStateChange: (state) {
-        if ([
-          AppLifecycleState.resumed,
-          AppLifecycleState.hidden,
-        ].contains(state)) {
-          _reportSurfaceSize();
-          _reportWidgetPosition();
-        }
-      },
-    );
+        onPlatformViewCreated: (id) {
+          if (!mounted) return;
+          widget.onPlatformViewCreated?.call(id);
+          setState(() {});
+        },
+        onPlatformViewError: (error) {
+          if (!mounted) return;
+          CustomPlatformViewCreationErrorNotification(error).dispatch(context);
+          widget.onPlatformViewError?.call(error);
+          setState(() {
+            _creationError = error;
+          });
+        },
+        arguments: widget.creationParams).catchError((_) {});
 
     // Report initial surface size and widget position
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -348,12 +349,6 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
         _cursor = cursor;
       });
     });
-  }
-
-  @override
-  void onWindowMove() {
-    _reportSurfaceSize();
-    _reportWidgetPosition();
   }
 
   @override
@@ -370,170 +365,170 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
   Widget _buildInner() {
     return NotificationListener<SizeChangedLayoutNotification>(
-      onNotification: (notification) {
-        _reportSurfaceSize();
-        _reportWidgetPosition();
-        return true;
-      },
-      child: SizeChangedLayoutNotifier(
-        child: _controller.value.isInitialized
-            ? Listener(
-                onPointerHover: (ev) {
-                  // ev.kind is for whatever reason not set to touch
-                  // even on touch input
-                  if (_pointerKind == PointerDeviceKind.touch) {
-                    // Ignoring hover events on touch for now
-                    return;
-                  }
-                  _controller._setCursorPos(ev.localPosition);
-                },
-                onPointerDown: (ev) {
-                  _reportSurfaceSize();
-                  _reportWidgetPosition();
-
-                  if (!_focusNode.hasFocus) {
-                    _focusNode.requestFocus();
-                    Future.delayed(const Duration(milliseconds: 50), () {
-                      if (!_focusNode.hasFocus) {
-                        _focusNode.requestFocus();
-                      }
-                    });
-                  }
-
-                  _pointerKind = ev.kind;
-                  if (ev.kind == PointerDeviceKind.touch) {
-                    _controller._setPointerUpdate(
-                      InAppWebViewPointerEventKind.down,
-                      ev.pointer,
-                      ev.localPosition,
-                      ev.size,
-                      ev.pressure,
-                    );
-                    return;
-                  }
-                  final button = _getButton(ev.buttons);
-                  _downButtons[ev.pointer] = button;
-                  _controller._setPointerButtonState(
-                    InAppWebViewPointerEventKind.down,
-                    button,
-                  );
-                },
-                onPointerUp: (ev) {
-                  _pointerKind = ev.kind;
-                  if (ev.kind == PointerDeviceKind.touch) {
-                    _controller._setPointerUpdate(
-                      InAppWebViewPointerEventKind.up,
-                      ev.pointer,
-                      ev.localPosition,
-                      ev.size,
-                      ev.pressure,
-                    );
-                    return;
-                  }
-                  final button = _downButtons.remove(ev.pointer);
-                  if (button != null) {
-                    _controller._setPointerButtonState(
-                      InAppWebViewPointerEventKind.up,
-                      button,
-                    );
-                  }
-                },
-                onPointerCancel: (ev) {
-                  _pointerKind = ev.kind;
-                  final button = _downButtons.remove(ev.pointer);
-                  if (button != null) {
-                    _controller._setPointerButtonState(
-                      InAppWebViewPointerEventKind.cancel,
-                      button,
-                    );
-                  }
-                },
-                onPointerMove: (ev) {
-                  _pointerKind = ev.kind;
-                  if (ev.kind == PointerDeviceKind.touch) {
-                    _controller._setPointerUpdate(
-                      InAppWebViewPointerEventKind.update,
-                      ev.pointer,
-                      ev.localPosition,
-                      ev.size,
-                      ev.pressure,
-                    );
-                  } else {
-                    _controller._setCursorPos(ev.localPosition);
-                  }
-                },
-                onPointerSignal: (signal) {
-                  if (signal is PointerScrollEvent) {
-                    _controller._setScrollDelta(
-                      -signal.scrollDelta.dx,
-                      -signal.scrollDelta.dy,
-                    );
-                  }
-                },
-                onPointerPanZoomUpdate: (ev) {
-                  _controller._setScrollDelta(ev.panDelta.dx, ev.panDelta.dy);
-                },
-                child: MouseRegion(
-                  cursor: _cursor,
-                  onEnter: (ev) {
-                    final button = _getButton(ev.buttons);
-                    _controller._setPointerButtonState(
-                      InAppWebViewPointerEventKind.enter,
-                      button,
-                    );
-                  },
-                  onExit: (ev) {
-                    final button = _getButton(ev.buttons);
-                    _controller._setPointerButtonState(
-                      InAppWebViewPointerEventKind.leave,
-                      button,
-                    );
-                  },
-                  child: Texture(
-                    textureId: _controller._textureId,
-                    filterQuality: widget.filterQuality,
+        onNotification: (notification) {
+          _reportSurfaceSize();
+          _reportWidgetPosition();
+          return true;
+        },
+        child: SizeChangedLayoutNotifier(
+            child: _creationError != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.error_outline,
+                          size: 40, color: Colors.amber),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'WebView 原生视图创建失败',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 14),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _creationError.toString(),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 12, color: Colors.grey),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ),
                 ),
               )
-            : const SizedBox(),
-      ),
-    );
+            : _controller.value.isInitialized
+                ? Listener(
+                    onPointerHover: (ev) {
+                      // ev.kind is for whatever reason not set to touch
+                      // even on touch input
+                      if (_pointerKind == PointerDeviceKind.touch) {
+                        // Ignoring hover events on touch for now
+                        return;
+                      }
+                      _controller._setCursorPos(ev.localPosition);
+                    },
+                    onPointerDown: (ev) {
+                      _reportSurfaceSize();
+                      _reportWidgetPosition();
+
+                      if (!_focusNode.hasFocus) {
+                        _focusNode.requestFocus();
+                        Future.delayed(const Duration(milliseconds: 50), () {
+                          if (!_focusNode.hasFocus) {
+                            _focusNode.requestFocus();
+                          }
+                        });
+                      }
+
+                      _pointerKind = ev.kind;
+                      if (ev.kind == PointerDeviceKind.touch) {
+                        _controller._setPointerUpdate(
+                            InAppWebViewPointerEventKind.down,
+                            ev.pointer,
+                            ev.localPosition,
+                            ev.size,
+                            ev.pressure);
+                        return;
+                      }
+                      final button = _getButton(ev.buttons);
+                      _downButtons[ev.pointer] = button;
+                      _controller._setPointerButtonState(button, true);
+                    },
+                    onPointerUp: (ev) {
+                      _pointerKind = ev.kind;
+                      if (ev.kind == PointerDeviceKind.touch) {
+                        _controller._setPointerUpdate(
+                            InAppWebViewPointerEventKind.up,
+                            ev.pointer,
+                            ev.localPosition,
+                            ev.size,
+                            ev.pressure);
+                        return;
+                      }
+                      final button = _downButtons.remove(ev.pointer);
+                      if (button != null) {
+                        _controller._setPointerButtonState(button, false);
+                      }
+                    },
+                    onPointerCancel: (ev) {
+                      _pointerKind = ev.kind;
+                      final button = _downButtons.remove(ev.pointer);
+                      if (button != null) {
+                        _controller._setPointerButtonState(button, false);
+                      }
+                    },
+                    onPointerMove: (ev) {
+                      _pointerKind = ev.kind;
+                      if (ev.kind == PointerDeviceKind.touch) {
+                        _controller._setPointerUpdate(
+                            InAppWebViewPointerEventKind.update,
+                            ev.pointer,
+                            ev.localPosition,
+                            ev.size,
+                            ev.pressure);
+                      } else {
+                        _controller._setCursorPos(ev.localPosition);
+                      }
+                    },
+                    onPointerSignal: (signal) {
+                      if (signal is PointerScrollEvent) {
+                        _controller._setScrollDelta(
+                            -signal.scrollDelta.dx, -signal.scrollDelta.dy);
+                      }
+                    },
+                    onPointerPanZoomUpdate: (ev) {
+                      _controller._setScrollDelta(
+                          ev.panDelta.dx, ev.panDelta.dy);
+                    },
+                    child: MouseRegion(
+                        cursor: _cursor,
+                        child: Texture(
+                          textureId: _controller._textureId,
+                          filterQuality: widget.filterQuality,
+                        )),
+                  )
+                : const SizedBox()));
   }
 
   void _reportSurfaceSize() async {
     final box = _key.currentContext?.findRenderObject() as RenderBox?;
     if (box != null) {
-      await _controller.ready;
-      unawaited(
-        _controller._setSize(
-          box.size,
-          widget.scaleFactor ?? window.devicePixelRatio,
-        ),
-      );
+      try {
+        await _controller.ready;
+      } catch (_) {
+        // 创建失败时直接返回，不再上报尺寸
+        return;
+      }
+      if (!_controller.value.isInitialized || _controller._isDisposed) return;
+      unawaited(_controller._setSize(
+          box.size, widget.scaleFactor ?? window.devicePixelRatio));
     }
   }
 
   void _reportWidgetPosition() async {
     final box = _key.currentContext?.findRenderObject() as RenderBox?;
     if (box != null) {
-      await _controller.ready;
+      try {
+        await _controller.ready;
+      } catch (_) {
+        // 创建失败时直接返回，不再上报位置
+        return;
+      }
+      if (!_controller.value.isInitialized || _controller._isDisposed) return;
       final position = box.localToGlobal(Offset.zero);
-      unawaited(
-        _controller._setPosition(
-          position,
-          widget.scaleFactor ?? window.devicePixelRatio,
-        ),
-      );
+      unawaited(_controller._setPosition(
+          position, widget.scaleFactor ?? window.devicePixelRatio));
     }
   }
 
   @override
   void dispose() {
     super.dispose();
-    _platformUtil.removeListener(this);
     _cursorSubscription?.cancel();
     _controller.dispose();
     _focusNode.dispose();
-    _listener.dispose();
   }
 }

@@ -1,3 +1,5 @@
+#include <mutex>
+#include <sstream>
 #include <DispatcherQueue.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -5,7 +7,6 @@
 #include <windows.graphics.capture.h>
 
 #include "../in_app_webview/in_app_webview_settings.h"
-#include "../plugin_scripts_js/javascript_bridge_js.h"
 #include "../types/url_request.h"
 #include "../types/user_script.h"
 #include "../utils/flutter.h"
@@ -43,20 +44,67 @@ namespace flutter_inappwebview_plugin
 
         graphics_context_ = std::make_unique<GraphicsContext>(rohelper_.get());
         compositor_ = graphics_context_->CreateCompositor();
-        if (compositor_) {
-          // fix for KernelBase.dll RaiseFailFastException
-          // when app is closing 
-          compositor_->AddRef();
-        }
         valid_ = graphics_context_->IsValid();
       }
     }
 
-    windowClass_.lpszClassName = CustomPlatformView::CLASS_NAME;
-    windowClass_.lpfnWndProc = &DefWindowProc;
-    windowClass_.style |= CS_NOCLOSE;
+    EnsureWindowClassRegistered();
+  }
 
-    RegisterClass(&windowClass_);
+  HINSTANCE InAppWebViewManager::GetCurrentModuleInstance()
+  {
+    HMODULE hModule = NULL;
+    GetModuleHandleEx(
+      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+      reinterpret_cast<LPCWSTR>(&InAppWebViewManager::GetCurrentModuleInstance),
+      &hModule);
+    if (!hModule) {
+      hModule = GetModuleHandle(nullptr);
+    }
+    return reinterpret_cast<HINSTANCE>(hModule);
+  }
+
+  bool InAppWebViewManager::EnsureWindowClassRegistered()
+  {
+    static std::mutex s_window_class_mutex;
+    std::lock_guard<std::mutex> lock(s_window_class_mutex);
+
+    HINSTANCE hInstance = GetCurrentModuleInstance();
+    WNDCLASSEX wcex = {};
+    wcex.cbSize = sizeof(WNDCLASSEX);
+
+    if (GetClassInfoEx(hInstance, CustomPlatformView::CLASS_NAME, &wcex)) {
+      return true;
+    }
+
+    wcex.style = CS_HREDRAW | CS_VREDRAW;
+    wcex.lpfnWndProc = &DefWindowProc;
+    wcex.cbClsExtra = 0;
+    wcex.cbWndExtra = 0;
+    wcex.hInstance = hInstance;
+    wcex.hIcon = nullptr;
+    wcex.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wcex.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wcex.lpszMenuName = nullptr;
+    wcex.lpszClassName = CustomPlatformView::CLASS_NAME;
+    wcex.hIconSm = nullptr;
+
+    ATOM atom = RegisterClassEx(&wcex);
+    if (atom == 0) {
+      DWORD dwErr = GetLastError();
+      if (dwErr == ERROR_CLASS_ALREADY_EXISTS) {
+        debugLog("[InAppWebViewManager] Window class already exists: " + wide_to_utf8(CustomPlatformView::CLASS_NAME));
+        return true;
+      }
+      std::cerr << "[InAppWebViewManager] RegisterClassEx failed with Win32 error: " << dwErr
+                << " class: " << wide_to_utf8(CustomPlatformView::CLASS_NAME)
+                << " hInstance: " << reinterpret_cast<uintptr_t>(hInstance) << std::endl;
+      return false;
+    }
+
+    debugLog("[InAppWebViewManager] Registered window class: " + wide_to_utf8(CustomPlatformView::CLASS_NAME) +
+             " hInstance: " + std::to_string(reinterpret_cast<uintptr_t>(hInstance)));
+    return true;
   }
 
   void InAppWebViewManager::HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue>& method_call,
@@ -89,14 +137,6 @@ namespace flutter_inappwebview_plugin
       disposeKeepAlive(keepAliveId);
       result->Success();
     }
-    else if (string_equals(methodName, "setJavaScriptBridgeName")) {
-      auto bridgeName = get_fl_map_value<std::string>(*arguments, "bridgeName");
-      JavaScriptBridgeJS::set_JAVASCRIPT_BRIDGE_NAME(bridgeName);
-      result->Success();
-    }
-    else if (string_equals(methodName, "getJavaScriptBridgeName")) {
-      result->Success(JavaScriptBridgeJS::get_JAVASCRIPT_BRIDGE_NAME());
-    }
     else {
       result->NotImplemented();
     }
@@ -120,14 +160,66 @@ namespace flutter_inappwebview_plugin
     auto keepAliveId = get_optional_fl_map_value<std::string>(*arguments, "keepAliveId");
     auto windowId = get_optional_fl_map_value<int64_t>(*arguments, "windowId");
 
-    RECT bounds;
-    GetClientRect(plugin->registrar->GetView()->GetNativeWindow(), &bounds);
+    if (!plugin || !plugin->registrar || !plugin->registrar->GetView()) {
+      result_->Error("PARENT_VIEW_UNAVAILABLE", "Flutter parent view or registrar is null");
+      return;
+    }
 
-    auto hwnd = CreateWindowEx(0, windowClass_.lpszClassName, L"", 0, 0,
-      0, bounds.right - bounds.left, bounds.bottom - bounds.top,
-      plugin->registrar->GetView()->GetNativeWindow(),
+    HWND parentHwnd = plugin->registrar->GetView()->GetNativeWindow();
+    DWORD threadId = GetCurrentThreadId();
+    if (!parentHwnd || !IsWindow(parentHwnd)) {
+      std::cerr << "[InAppWebViewManager] Invalid Flutter parent window HWND=" << parentHwnd
+                << " on thread=" << threadId << std::endl;
+      result_->Error("INVALID_PARENT_WINDOW", "Flutter parent window handle is null or invalid");
+      return;
+    }
+
+    RECT bounds = {};
+    if (!GetClientRect(parentHwnd, &bounds)) {
+      DWORD dwErr = GetLastError();
+      std::cerr << "[InAppWebViewManager] GetClientRect failed with Win32 error: " << dwErr
+                << " on HWND=" << parentHwnd << std::endl;
+      result_->Error("GET_CLIENT_RECT_FAILED", "GetClientRect failed with error: " + std::to_string(dwErr));
+      return;
+    }
+
+    if (!EnsureWindowClassRegistered()) {
+      result_->Error("CLASS_REGISTRATION_FAILED", "Failed to register custom platform view window class");
+      return;
+    }
+
+    HINSTANCE hInstance = GetCurrentModuleInstance();
+    int width = bounds.right - bounds.left;
+    int height = bounds.bottom - bounds.top;
+    if (width <= 0) width = 1;
+    if (height <= 0) height = 1;
+
+    HWND hwnd = CreateWindowEx(
+      0,
+      CustomPlatformView::CLASS_NAME,
+      L"",
+      WS_CHILD | WS_CLIPCHILDREN,
+      0, 0,
+      width, height,
+      parentHwnd,
       nullptr,
-      windowClass_.hInstance, nullptr);
+      hInstance,
+      nullptr);
+
+    if (!hwnd) {
+      DWORD dwErr = GetLastError();
+      std::cerr << "[InAppWebViewManager] CreateWindowEx failed with Win32 error: " << dwErr
+                << " class: " << wide_to_utf8(CustomPlatformView::CLASS_NAME)
+                << " parent: " << reinterpret_cast<uintptr_t>(parentHwnd)
+                << " hInstance: " << reinterpret_cast<uintptr_t>(hInstance)
+                << " thread: " << threadId << std::endl;
+      result_->Error("CREATE_WINDOW_FAILED", "CreateWindowEx failed with Win32 error: " + std::to_string(dwErr));
+      return;
+    }
+
+    debugLog("[InAppWebViewManager] Created host window HWND=" + std::to_string(reinterpret_cast<uintptr_t>(hwnd)) +
+             " parent=" + std::to_string(reinterpret_cast<uintptr_t>(parentHwnd)) +
+             " size=" + std::to_string(width) + "x" + std::to_string(height));
 
     if (keepAliveId.has_value() && map_contains(keepAliveWebViews, keepAliveId.value())) {
       auto webView = std::move(keepAliveWebViews.at(keepAliveId.value())->view);
@@ -151,7 +243,8 @@ namespace flutter_inappwebview_plugin
     InAppWebView::createInAppWebViewEnv(hwnd, true, webViewEnvironment, initialSettings,
       [=](wil::com_ptr<ICoreWebView2Environment> webViewEnv,
         wil::com_ptr<ICoreWebView2Controller> webViewController,
-        wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)
+        wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController,
+        HRESULT hr)
       {
         if (plugin && webViewEnv && webViewController && webViewCompositionController) {
           std::optional<std::vector<std::shared_ptr<UserScript>>> initialUserScripts = initialUserScriptList.has_value() ?
@@ -204,7 +297,15 @@ namespace flutter_inappwebview_plugin
           result_->Success(textureId);
         }
         else {
-          result_->Error("0", "Cannot create the InAppWebView instance!");
+          if (hwnd && IsWindow(hwnd)) {
+            debugLog("[InAppWebViewManager] Destroying host window HWND=" + std::to_string(reinterpret_cast<uintptr_t>(hwnd)) + " after controller creation failure");
+            DestroyWindow(hwnd);
+          }
+          std::stringstream ss;
+          ss << "Cannot create InAppWebView instance! HRESULT: " << hr << " (0x" << std::hex << hr << std::dec << ")";
+          std::string errMsg = ss.str();
+          std::cerr << "[InAppWebViewManager] " << errMsg << std::endl;
+          result_->Error("CREATE_CONTROLLER_FAILED", errMsg);
         }
       }
     );
@@ -256,7 +357,8 @@ namespace flutter_inappwebview_plugin
     webViews.clear();
     keepAliveWebViews.clear();
     windowWebViews.clear();
-    UnregisterClass(windowClass_.lpszClassName, nullptr);
+    // Do not call UnregisterClass here! In multi-window / multi-engine setups,
+    // unregistering the shared window class causes other windows to fail on subsequent CreateWindowEx calls.
     plugin = nullptr;
   }
 }
