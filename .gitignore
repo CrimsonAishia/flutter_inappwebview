@@ -1,0 +1,30 @@
+# Dart / Flutter generated files
+.dart_tool/
+.pub/
+.pub-cache/
+build/
+coverage/
+doc/api/
+.flutter-plugins
+.flutter-plugins-dependencies
+.metadata
+pubspec.lock
+
+# Platform generated files
+**/flutter/ephemeral/
+**/windows/flutter/generated_plugin_registrant.cc
+**/windows/flutter/generated_plugin_registrant.h
+**/windows/flutter/generated_plugins.cmake
+**/ios/Pods/
+**/ios/.symlinks/
+**/android/.gradle/
+**/android/local.properties
+
+# IDE and local files
+.idea/
+.vscode/
+*.iml
+*.log
+*.swp
+.DS_Store
+Thumbs.db
