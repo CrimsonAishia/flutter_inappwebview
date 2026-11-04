@@ -2,8 +2,8 @@ name: flutter_inappwebview_windows
 description: Windows implementation of the flutter_inappwebview plugin.
 version: 0.6.0
 homepage: https://inappwebview.dev/
-repository: https://github.com/pichillilorenzo/flutter_inappwebview/tree/master/flutter_inappwebview_windows
-issue_tracker: https://github.com/pichillilorenzo/flutter_inappwebview/issues
+repository: https://github.com/CrimsonAishia/flutter_inappwebview/tree/bakabox-windows-0.6.0/flutter_inappwebview_windows
+issue_tracker: https://github.com/CrimsonAishia/flutter_inappwebview/issues
 funding:
   - https://inappwebview.dev/donate/
 topics:

@@ -24,26 +24,28 @@
 
 ## 仓库与主项目的关系
 
-本目录是可独立提交的本地 Git 仓库，开发分支为 main。upstream remote 仅记录上游地址。
+独立公开仓库：https://github.com/CrimsonAishia/flutter_inappwebview。维护分支为 bakabox-windows-0.6.0，包位于 flutter_inappwebview_windows 子目录。origin 指向该仓库，upstream 记录原始上游地址。
 
-主项目当前继续通过 pubspec.yaml 的 path override 使用本目录，并按普通文件跟踪插件源码。独立仓库的 .git 元数据不会随主项目提交；从主项目新检出时仍可直接使用源码，但不包含这个本地仓库的独立提交历史。
+该维护分支继承现有仓库 master 的历史和其他平台内容，仅将 Windows 包替换为已验证的 0.6.0 修复快照。原 master 和 disable-windows 分支保持不变。
 
-修改后，需要分别在插件仓库提交修复，并在主仓库提交插件源码及相关集成变更。不要在没有可用远程仓库地址时把主项目中的目录转换为 gitlink 或 submodule。
+BakaBox 通过 pubspec.yaml 的 dependency_overrides 引用本仓库，Git path 为 flutter_inappwebview_windows，ref 固定为完整 commit SHA。主项目不再保留 packages/flutter_inappwebview_windows 副本，依赖源码由 pub get 下载到 Pub Cache。
 
-如果以后创建独立远程 fork，可将其设为 origin，再选择让主项目继续保留源码、使用固定 commit 的 Git 依赖，或改用带明确 URL 的 submodule。切换之前需确保当前修复已推送，并验证全新检出的构建流程。
+日常开发应在单独的工作目录 clone 本仓库并切换到 bakabox-windows-0.6.0 分支，修改、验证并推送修复后，再更新 BakaBox 的 Git ref 和 pubspec.lock。不要直接修改 Pub Cache。
+
+需要本地联调时，可临时用未提交的 pubspec_overrides.yaml 指向独立工作目录；提交 BakaBox 前恢复固定 commit 的依赖并重新执行 pub get 与回归测试。
 
 ## 日常维护
 
-在本目录执行：
+在独立仓库根目录执行：
 
 ```powershell
 git status --short
 git diff
-git add -- lib windows test
+git add -- flutter_inappwebview_windows
 git commit -m "fix(windows): describe the change"
 ```
 
-测试在本目录运行：
+测试在独立仓库的 flutter_inappwebview_windows 子目录运行：
 
 ```powershell
 flutter pub get
@@ -62,8 +64,8 @@ C++ 变更需要完全退出应用并重新构建；Hot Reload 不能验证原�
 
 ## 更新上游
 
-upstream 是多包仓库，而本地仓库根目录只包含 Windows 包，且初始快照没有继承上游 Git 历史。因此不要直接 git pull upstream master 合并整个多包仓库。
+维护分支保留上游多包仓库结构。更新前应先选定上游发布版本或 commit，核对 Windows 包与 flutter_inappwebview、platform_interface 的版本约束，再比较 flutter_inappwebview_windows 子目录并逐项迁移修复。
 
-更新时先选定上游发布版本或 commit，在独立工作目录提取对应的 flutter_inappwebview_windows 包，与本地源码比较；逐项迁移修复，更新本文件中的来源、版本和归档校验值，再运行回归测试并提交。不要用上游整目录覆盖当前修复。
+不要直接用上游整目录覆盖当前修复，也不要在未验证 API 兼容性时合并最新 master。更新后记录来源、版本和归档校验值，运行回归测试，再提交并更新主项目固定的 commit。
 
 初始快照使用本地 tag bakabox-initial 标记，后续维护应保留该 tag 以便对比与回退。
